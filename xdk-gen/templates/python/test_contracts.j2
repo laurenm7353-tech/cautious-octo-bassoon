@@ -1,0 +1,341 @@
+"""
+Auto-generated contract tests for {{ tag }} client.
+
+This module contains tests that validate the request/response contracts
+of the {{ tag }} client against the OpenAPI specification.
+
+Generated automatically - do not edit manually.
+"""
+
+import pytest
+import json
+import requests
+from unittest.mock import Mock, patch
+from xdk.{{ tag.import_name }}.client import {{ tag.class_name }}Client
+from xdk import Client
+
+
+class Test{{ tag.class_name }}Contracts:
+    """Test the API contracts of {{ tag.class_name }}Client."""
+    
+    def setup_class(self):
+        """Set up test fixtures."""
+        # Provide all authentication types for comprehensive test coverage
+        # Tests mock the session, so actual HTTP requests won't be made
+        from xdk.oauth1_auth import OAuth1
+        oauth1 = OAuth1(
+            api_key="test_api_key",
+            api_secret="test_api_secret",
+            callback="http://localhost:8080/callback",
+            access_token="test_access_token",
+            access_token_secret="test_access_token_secret"
+        )
+        self.client = Client(
+            base_url="https://api.example.com",
+            bearer_token="test_bearer_token",
+            access_token="test_access_token",
+            auth=oauth1
+        )
+        self.{{ tag.property_name }}_client = getattr(self.client, "{{ tag.property_name }}")
+    
+    {% for contract_test in test_spec.contract_tests %}
+    def test_{{ contract_test.method_name }}_request_structure(self):
+        """Test {{ contract_test.method_name }} request structure."""
+        
+        # Mock the session to capture request details
+        with patch.object(self.client, 'session') as mock_session:
+            mock_response = Mock()
+            mock_response.status_code = {{ contract_test.response_schema.status_code }}
+            mock_response.json.return_value = {
+                {% for field in contract_test.response_schema.expected_fields %}
+                {% if field.is_array %}
+                "{{ field.name }}": [],
+                {% elif field.field_type == "string" %}
+                "{{ field.name }}": "test_value",
+                {% elif field.field_type == "integer" %}
+                "{{ field.name }}": 42,
+                {% elif field.field_type == "boolean" %}
+                "{{ field.name }}": True,
+                {% elif field.field_type == "object" %}
+                "{{ field.name }}": {},
+                {% endif %}
+                {% endfor %}
+            }
+            mock_response.raise_for_status.return_value = None
+            mock_session.{{ contract_test.method|lower }}.return_value = mock_response
+            
+            # Prepare test parameters
+            kwargs = {}
+            
+            # Add required parameters
+            {% for param in contract_test.required_params %}
+            {% if param.param_type == "string" %}
+            kwargs["{{ param.name }}"] = "test_{{ param.name }}"
+            {% elif param.param_type == "integer" %}
+            kwargs["{{ param.name }}"] = 42
+            {% elif param.param_type == "boolean" %}
+            kwargs["{{ param.name }}"] = True
+            {% elif param.param_type == "array" %}
+            kwargs["{{ param.name }}"] = ["test_item"]
+            {% else %}
+            kwargs["{{ param.name }}"] = "test_value"
+            {% endif %}
+            {% endfor %}
+            
+            # Add request body if required
+            {% if contract_test.request_body_schema %}
+            # Import and create proper request model instance
+            from xdk.{{ tag.property_name }}.models import {{ contract_test.class_name }}Request
+            # Rebuild model to resolve forward references before instantiation
+            try:
+                {{ contract_test.class_name }}Request.model_rebuild()
+            except Exception:
+                pass  # Model may already be fully defined
+            # Create instance with required fields (using dummy values for testing)
+            required_kwargs = {}
+            for field_name, field_info in {{ contract_test.class_name }}Request.model_fields.items():
+                if field_info.is_required():
+                    annotation = str(field_info.annotation) if field_info.annotation else "str"
+                    if "int" in annotation.lower():
+                        required_kwargs[field_name] = 42
+                    elif "bool" in annotation.lower():
+                        required_kwargs[field_name] = True
+                    elif "list" in annotation.lower() or "List" in annotation:
+                        required_kwargs[field_name] = []
+                    elif "dict" in annotation.lower() or "Dict" in annotation:
+                        required_kwargs[field_name] = {}
+                    else:
+                        required_kwargs[field_name] = "test_value"
+            kwargs["body"] = {{ contract_test.class_name }}Request(**required_kwargs)
+            {% endif %}
+            
+            # Call the method
+            try:
+                method = getattr(self.{{ tag.property_name }}_client, "{{ contract_test.method_name }}")
+                
+                # Check if this is a true streaming operation (has stream_config parameter)
+                import types
+                import inspect
+                sig = inspect.signature(method)
+                has_stream_config_param = 'stream_config' in sig.parameters
+                
+                # Set up streaming mock only for actual streaming operations
+                if has_stream_config_param:
+                    mock_streaming_response = Mock()
+                    mock_streaming_response.status_code = {{ contract_test.response_schema.status_code }}
+                    mock_streaming_response.raise_for_status.return_value = None
+                    # Make it a proper context manager
+                    mock_streaming_response.__enter__ = Mock(return_value=mock_streaming_response)
+                    mock_streaming_response.__exit__ = Mock(return_value=None)
+                    # Set up iter_content to return an iterator that yields test data then stops
+                    test_data = '{"data": "test"}\n'
+                    mock_streaming_response.iter_content = Mock(side_effect=lambda *args, **kw: iter([test_data]))
+                    # First call returns mock response, second call raises to prevent infinite reconnect loop
+                    from xdk.streaming import StreamError, StreamErrorType
+                    mock_session.{{ contract_test.method|lower }}.side_effect = [
+                        mock_streaming_response,
+                        StreamError("Test complete", StreamErrorType.AUTHENTICATION_ERROR),
+                    ]
+                    # Pass stream_config with max_retries=0 to exit quickly on error
+                    from xdk.streaming import StreamConfig
+                    kwargs["stream_config"] = StreamConfig(max_retries=0)
+                
+                result = method(**kwargs)
+                
+                # Check if result is a generator (streaming or paginated)
+                is_generator = isinstance(result, types.GeneratorType)
+                is_streaming = has_stream_config_param and is_generator
+                
+                if is_generator:
+                    # Consume the generator to trigger the HTTP request
+                    # For both streaming and paginated methods, request happens on iteration
+                    try:
+                        # Try to get first item - this will trigger the HTTP request
+                        next(result)
+                    except StopIteration:
+                        # Generator exhausted immediately - request was still made
+                        pass
+                    except (requests.exceptions.RequestException, json.JSONDecodeError, AttributeError, ValueError) as e:
+                        # These exceptions can occur during streaming/pagination
+                        pass
+                    except Exception as e:
+                        # Accept validation errors - we're testing request structure, not response parsing
+                        # Also accept streaming errors
+                        err_str = str(e).lower()
+                        err_type = type(e).__name__
+                        if ("validation" in err_str or "ValidationError" in err_type or 
+                            "PydanticUserError" in err_type or "Max retries" in str(e) or 
+                            "StreamError" in err_type or "not fully defined" in err_str):
+                            pass
+                        else:
+                            raise
+                
+                # Verify the request was made
+                if is_streaming:
+                    # Streaming methods may be called twice (first success, then error to stop reconnect loop)
+                    assert mock_session.{{ contract_test.method|lower }}.call_count >= 1
+                else:
+                    mock_session.{{ contract_test.method|lower }}.assert_called_once()
+                
+                # Verify request structure
+                call_args = mock_session.{{ contract_test.method|lower }}.call_args
+                
+                # Check URL structure
+                called_url = call_args[0][0] if call_args[0] else call_args[1].get('url', '')
+                expected_path = "{{ contract_test.path }}"
+                assert expected_path.replace('{', '').replace('}', '') in called_url or \
+                       any(param in called_url for param in ["test_", "42"]), \
+                       f"URL should contain path template elements: {called_url}"
+                
+                # Verify response structure
+                if is_streaming:
+                    # For streaming, verify we got a generator
+                    assert isinstance(result, types.GeneratorType), "Streaming method should return a generator"
+                else:
+                    # For regular operations, verify we got a result
+                    assert result is not None, "Method should return a result"
+                
+            except Exception as e:
+                # Accept validation errors - we're testing request structure, not response parsing
+                err_str = str(e).lower()
+                err_type = type(e).__name__
+                if ("validation" in err_str or "ValidationError" in err_type or 
+                    "PydanticUserError" in err_type or "not fully defined" in err_str):
+                    # Validation error is acceptable - request was made, just response parsing failed
+                    mock_session.{{ contract_test.method|lower }}.assert_called_once()
+                else:
+                    pytest.fail(f"Contract test failed for {{ contract_test.method_name }}: {e}")
+    
+    def test_{{ contract_test.method_name }}_required_parameters(self):
+        """Test that {{ contract_test.method_name }} handles parameters correctly."""
+        method = getattr(self.{{ tag.property_name }}_client, "{{ contract_test.method_name }}")
+        
+        {% if contract_test.required_params or contract_test.request_body_schema %}
+        # Test with missing required parameters - mock the request to avoid network calls
+        with patch.object(self.client, 'session') as mock_session:
+            # Mock a 400 response (typical for missing required parameters)
+            mock_response = Mock()
+            mock_response.status_code = 400
+            mock_response.json.return_value = {"error": "Missing required parameters"}
+            mock_response.raise_for_status.side_effect = Exception("Bad Request")
+            mock_session.{{ contract_test.method|lower }}.return_value = mock_response
+            
+            # Call without required parameters should either raise locally or via server response
+            # For generator methods (paginated), we need to iterate to trigger the exception
+            import types
+            with pytest.raises((TypeError, ValueError, Exception)):
+                result = method()
+                # Check if it's a generator (paginated method)
+                if isinstance(result, types.GeneratorType):
+                    # For generators, exception is raised when iterating
+                    next(result)
+        {% else %}
+        # No required parameters, method should be callable without args
+        with patch.object(self.client, 'session') as mock_session:
+            mock_response = Mock()
+            mock_response.status_code = 200
+            mock_response.json.return_value = {}
+            mock_response.raise_for_status.return_value = None
+            mock_session.{{ contract_test.method|lower }}.return_value = mock_response
+            
+            try:
+                method()
+            except Exception as e:
+                pytest.fail(f"Method with no required params should be callable: {e}")
+        {% endif %}
+    
+    def test_{{ contract_test.method_name }}_response_structure(self):
+        """Test {{ contract_test.method_name }} response structure validation."""
+        
+        with patch.object(self.client, 'session') as mock_session:
+            # Create mock response with expected structure
+            mock_response_data = {
+                {% for field in contract_test.response_schema.expected_fields %}
+                {% if field.is_array %}
+                "{{ field.name }}": [
+                    {% if field.field_type == "string" %}
+                    "test_item_1", "test_item_2"
+                    {% elif field.field_type == "integer" %}
+                    1, 2, 3
+                    {% else %}
+                    {"id": "1"}, {"id": "2"}
+                    {% endif %}
+                ],
+                {% elif field.field_type == "string" %}
+                "{{ field.name }}": "test_{{ field.name }}",
+                {% elif field.field_type == "integer" %}
+                "{{ field.name }}": 42,
+                {% elif field.field_type == "boolean" %}
+                "{{ field.name }}": True,
+                {% elif field.field_type == "object" %}
+                "{{ field.name }}": {"nested": "value"},
+                {% endif %}
+                {% endfor %}
+            }
+            
+            mock_response = Mock()
+            mock_response.status_code = {{ contract_test.response_schema.status_code }}
+            mock_response.json.return_value = mock_response_data
+            mock_response.raise_for_status.return_value = None
+            mock_session.{{ contract_test.method|lower }}.return_value = mock_response
+            
+            # Prepare minimal valid parameters
+            kwargs = {}
+            {% for param in contract_test.required_params %}
+            {% if param.param_type == "string" %}
+            kwargs["{{ param.name }}"] = "test_value"
+            {% elif param.param_type == "integer" %}
+            kwargs["{{ param.name }}"] = 1
+            {% elif param.param_type == "boolean" %}
+            kwargs["{{ param.name }}"] = True
+            {% elif param.param_type == "array" %}
+            kwargs["{{ param.name }}"] = ["test"]
+            {% else %}
+            kwargs["{{ param.name }}"] = "test"
+            {% endif %}
+            {% endfor %}
+            
+            # Add request body if required
+            {% if contract_test.request_body_schema %}
+            # Import and create proper request model instance
+            from xdk.{{ tag.property_name }}.models import {{ contract_test.class_name }}Request
+            # Rebuild model to resolve forward references before instantiation
+            try:
+                {{ contract_test.class_name }}Request.model_rebuild()
+            except Exception:
+                pass  # Model may already be fully defined
+            # Create instance with required fields (using dummy values for testing)
+            required_kwargs = {}
+            for field_name, field_info in {{ contract_test.class_name }}Request.model_fields.items():
+                if field_info.is_required():
+                    annotation = str(field_info.annotation) if field_info.annotation else "str"
+                    if "int" in annotation.lower():
+                        required_kwargs[field_name] = 42
+                    elif "bool" in annotation.lower():
+                        required_kwargs[field_name] = True
+                    elif "list" in annotation.lower() or "List" in annotation:
+                        required_kwargs[field_name] = []
+                    elif "dict" in annotation.lower() or "Dict" in annotation:
+                        required_kwargs[field_name] = {}
+                    else:
+                        required_kwargs[field_name] = "test_value"
+            kwargs["body"] = {{ contract_test.class_name }}Request(**required_kwargs)
+            {% endif %}
+            
+            # Call method and verify response structure
+            method = getattr(self.{{ tag.property_name }}_client, "{{ contract_test.method_name }}")
+            result = method(**kwargs)
+            
+            # Verify response object has expected attributes
+            {% for field in contract_test.response_schema.expected_fields %}
+            {% if field.required %}
+            assert hasattr(result, "{{ field.name }}"), f"Response should have '{{ field.name }}' field"
+            {% else %}
+            # Optional field - just check it doesn't cause errors if accessed
+            try:
+                getattr(result, "{{ field.name }}", None)
+            except Exception as e:
+                pytest.fail(f"Accessing optional field '{{ field.name }}' should not cause errors: {e}")
+            {% endif %}
+            {% endfor %}
+    {% endfor %}

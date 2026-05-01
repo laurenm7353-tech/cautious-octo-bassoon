@@ -1,0 +1,125 @@
+"""
+Auto-generated structural tests for {{ tag }} client.
+
+This module contains tests that validate the structure and API surface
+of the {{ tag }} client. These tests ensure that all expected methods
+exist, have correct signatures, and proper type annotations for robust API contracts.
+
+Generated automatically - do not edit manually.
+"""
+
+import pytest
+import inspect
+from typing import get_type_hints
+from xdk.{{ tag.import_name }}.client import {{ tag.class_name }}Client
+from xdk import Client
+
+
+class Test{{ tag.class_name }}Structure:
+    """Test the structure of {{ tag.class_name }}Client."""
+    
+    def setup_class(self):
+        """Set up test fixtures."""
+        # Provide all authentication types for comprehensive test coverage
+        # Tests mock the session, so actual HTTP requests won't be made
+        from xdk.oauth1_auth import OAuth1
+        oauth1 = OAuth1(
+            api_key="test_api_key",
+            api_secret="test_api_secret",
+            callback="http://localhost:8080/callback",
+            access_token="test_access_token",
+            access_token_secret="test_access_token_secret"
+        )
+        self.client = Client(
+            base_url="https://api.example.com",
+            bearer_token="test_bearer_token",
+            access_token="test_access_token",
+            auth=oauth1
+        )
+        self.{{ tag.property_name }}_client = getattr(self.client, "{{ tag.property_name }}")
+    
+
+    
+    {% for structural_test in test_spec.structural_tests %}
+    {% for method in structural_test.methods %}
+    def test_{{ method.method_name }}_exists(self):
+        """Test that {{ method.method_name }} method exists with correct signature."""
+        # Check method exists
+        method = getattr({{ tag.class_name }}Client, "{{ method.method_name }}", None)
+        assert method is not None, f"Method {{ method.method_name }} does not exist on {{ tag.class_name }}Client"
+        
+        # Check method is callable
+        assert callable(method), f"{{ method.method_name }} is not callable"
+        
+        # Check method signature
+        sig = inspect.signature(method)
+        params = list(sig.parameters.keys())
+        
+        # Should have 'self' as first parameter
+        assert len(params) >= 1, f"{{ method.method_name }} should have at least 'self' parameter"
+        assert params[0] == 'self', f"First parameter should be 'self', got '{params[0]}'"
+        
+        # Check required parameters exist (excluding 'self')
+        required_params = [
+            {% for param in method.required_params %}
+            "{{ param.name }}",
+            {% endfor %}
+        ]
+        
+        for required_param in required_params:
+            assert required_param in params, f"Required parameter '{required_param}' missing from {{ method.method_name }}"
+        
+        # Check optional parameters have defaults (excluding 'self')
+        optional_params = [
+            {% for param in method.optional_params %}
+            "{{ param.name }}",
+            {% endfor %}
+        ]
+        
+        for optional_param in optional_params:
+            if optional_param in params:
+                param_obj = sig.parameters[optional_param]
+                assert param_obj.default is not inspect.Parameter.empty, \
+                    f"Optional parameter '{optional_param}' should have a default value"
+    
+    def test_{{ method.method_name }}_return_annotation(self):
+        """Test that {{ method.method_name }} has proper return type annotation."""
+        method = getattr({{ tag.class_name }}Client, "{{ method.method_name }}")
+        sig = inspect.signature(method)
+        
+        # Check return annotation exists
+        assert sig.return_annotation is not inspect.Signature.empty, \
+            f"Method {{ method.method_name }} should have return type annotation"
+    
+    {% if method.supports_pagination %}
+    def test_{{ method.method_name }}_pagination_params(self):
+        """Test that {{ method.method_name }} has pagination parameters."""
+        method = getattr({{ tag.class_name }}Client, "{{ method.method_name }}")
+        sig = inspect.signature(method)
+        params = list(sig.parameters.keys())
+        
+        # Should have pagination-related parameters
+        pagination_params = ['pagination_token', 'max_results', 'next_token', 'cursor', 'limit']
+        has_pagination_param = any(param in params for param in pagination_params)
+        assert has_pagination_param, \
+            f"Paginated method {{ method.method_name }} should have pagination parameters"
+    {% endif %}
+    
+    {% endfor %}
+    
+    def test_all_expected_methods_exist(self):
+        """Test that all expected methods exist on the client."""
+        expected_methods = [
+            {% for method in structural_test.methods %}
+            "{{ method.method_name }}",
+            {% endfor %}
+        ]
+        
+        for expected_method in expected_methods:
+            assert hasattr({{ tag.class_name }}Client, expected_method), \
+                f"Expected method '{expected_method}' not found on {{ tag.class_name }}Client"
+            assert callable(getattr({{ tag.class_name }}Client, expected_method)), \
+                f"'{expected_method}' exists but is not callable"
+    
+    {% endfor %}
+    
