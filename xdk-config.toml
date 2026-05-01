@@ -1,0 +1,9 @@
+# XDK Configuration
+# This file contains configuration for all SDK generation
+
+[versions]
+# Python SDK version
+python = "0.4.5"
+
+# TypeScript SDK version
+typescript = "0.3.0"

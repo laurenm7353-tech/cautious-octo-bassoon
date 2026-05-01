@@ -1,0 +1,457 @@
+{# Macro for generating method parameters #}
+{% macro method_parameters(operation) -%}
+{%- for param in operation.parameters | selectattr('required') -%}
+{%- if param.original_name -%}
+{{ param.variable_name }}: {% if param.param_type %}{{ param.param_type | python_type }}{% else %}Any{% endif %}{% if not loop.last or operation.request_body or operation.parameters | rejectattr('required') | list or operation.is_streaming %}, {% endif %}
+{%- endif -%}
+{%- endfor -%}
+{%- if operation.request_body and operation.request_body.required -%}
+body: {{ operation.class_name }}Request{% if operation.parameters | rejectattr('required') | list or operation.is_streaming %}, {% endif %}
+{%- endif -%}
+{%- for param in operation.parameters | rejectattr('required') -%}
+{%- if param.original_name -%}
+{{ param.variable_name }}: {% if param.param_type %}{{ param.param_type | python_type }}{% else %}Any{% endif %} = None{% if not loop.last or (operation.request_body and not operation.request_body.required) or operation.is_streaming %}, {% endif %}
+{%- endif -%}
+{%- endfor -%}
+{%- if operation.request_body and not operation.request_body.required -%}
+body: Optional[{{ operation.class_name }}Request] = None{% if operation.is_streaming %}, {% endif %}
+{%- endif -%}
+{%- if operation.is_streaming -%}
+stream_config: Optional[StreamConfig] = None
+{%- endif -%}
+{%- endmacro %}
+
+{# Macro to check if operation is paginated #}
+{% macro is_paginated(operation) -%}
+{%- if operation.parameters and (operation.parameters | selectattr('original_name', 'equalto', 'pagination_token') | list | length > 0 or operation.parameters | selectattr('original_name', 'equalto', 'next_token') | list | length > 0) -%}True{%- else -%}False{%- endif -%}
+{%- endmacro %}
+
+{# Macro for method return type #}
+{% macro return_type(operation) -%}
+{% if operation.is_streaming %}Generator[{% if operation.responses and "200" in operation.responses %}{{ operation.class_name }}Response{% else %}Dict[str, Any]{% endif %}, None, None]{% elif operation.parameters and (operation.parameters | selectattr('original_name', 'equalto', 'pagination_token') | list | length > 0 or operation.parameters | selectattr('original_name', 'equalto', 'next_token') | list | length > 0) %}Iterator[{% if operation.responses and "200" in operation.responses %}{{ operation.class_name }}Response{% else %}Dict[str, Any]{% endif %}]{% else %}{% if operation.responses and "200" in operation.responses %}{{ operation.class_name }}Response{% else %}Dict[str, Any]{% endif %}{% endif %}
+{%- endmacro %}
+
+{# Macro for method docstring #}
+{% macro method_docstring(operation) -%}
+"""
+        {{ operation.summary | default("") }}{% if operation.is_streaming %} (Streaming){% endif %}
+        
+        {% if operation.description -%}
+        {{ operation.description }}
+        
+        {% endif -%}
+        {% if operation.is_streaming -%}
+        This is a streaming endpoint that yields data in real-time as it becomes available.
+        Each yielded item represents a single data point from the stream.
+        
+        The connection is automatically managed with exponential backoff retry logic.
+        If the stream disconnects, the SDK will automatically reconnect without client intervention.
+        
+        {% endif -%}
+        {% if operation.parameters -%}
+        Args:
+            {% for param in operation.parameters -%}
+            {% if param.original_name -%}
+            {{ param.variable_name }}: {% if param.description %}{{ param.description }}{% else %}{{ param.original_name }}{% endif %}
+            {% endif -%}
+            {% endfor -%}
+        {% endif -%}
+        {% if operation.request_body -%}
+        {% if operation.request_body.content -%}
+        {% set content_type = "application/json" -%}
+        {% if operation.request_body.content[content_type] -%}
+        {% set schema = operation.request_body.content[content_type].schema -%}
+            body: {% if schema and schema.description %}{{ schema.description }}{% else %}Request body{% endif %}
+        {% else -%}
+            body: Request body
+        {% endif -%}
+        {% else -%}
+            body: Request body
+        {% endif -%}
+        {% endif -%}
+        {% if operation.is_streaming -%}
+            stream_config: Optional StreamConfig for customizing retry behavior, timeouts, and callbacks.
+                Configure max_retries (-1 for infinite), initial_backoff, max_backoff, and lifecycle callbacks
+                (on_connect, on_disconnect, on_reconnect, on_error) for monitoring connection state.
+        
+        Yields:
+            {% if operation.responses and "200" in operation.responses or "201" in operation.responses %}{{ operation.class_name }}Response{% else %}Dict[str, Any]{% endif %}: Individual streaming data items
+        
+        Raises:
+            StreamError: If a non-retryable error occurs (auth errors, client errors) or max retries exceeded.
+        {% elif operation.parameters and (operation.parameters | selectattr('original_name', 'equalto', 'pagination_token') | list | length > 0 or operation.parameters | selectattr('original_name', 'equalto', 'next_token') | list | length > 0) -%}
+        
+        Yields:
+            {% if operation.responses and "200" in operation.responses or "201" in operation.responses %}{{ operation.class_name }}Response{% else %}Dict[str, Any]{% endif %}: One page of results at a time. Automatically handles pagination using next_token.
+        
+        Note:
+            This method automatically paginates through all results. To get just the first page,
+            you can call it once and break, or use the pagination_token parameter to start at a specific page.
+        {% else -%}
+        
+        Returns:
+            {% if operation.responses and "200" in operation.responses or "201" in operation.responses %}{{ operation.class_name }}Response{% else %}Dict[str, Any]{% endif %}: Response data
+        {% endif -%}
+        """
+{%- endmacro %}
+
+{# Macro for authentication setup #}
+{% macro setup_authentication(operation) -%}
+{% if operation.security -%}
+        {% for security_requirement in operation.security -%}
+        {% for scheme_name in security_requirement -%}
+        {% if scheme_name == "BearerToken" -%}
+        # Priority: bearer_token > access_token (matches TypeScript behavior)
+        if self.client.bearer_token:
+            self.client.session.headers["Authorization"] = f"Bearer {self.client.bearer_token}"
+        elif self.client.access_token:
+            self.client.session.headers["Authorization"] = f"Bearer {self.client.access_token}"
+        {% endif -%}
+        {% if scheme_name == "OAuth2UserToken" -%}
+        # OAuth2UserToken: Use access_token as bearer token (matches TypeScript behavior)
+        # Priority: access_token > oauth2_session (for token refresh support)
+        if self.client.access_token:
+            # Use access_token directly as bearer token (matches TypeScript)
+            self.client.session.headers["Authorization"] = f"Bearer {self.client.access_token}"
+            # If we have oauth2_auth, check if token needs refresh
+            if self.client.oauth2_auth and self.client.token:
+                if self.client.is_token_expired():
+                    self.client.refresh_token()
+                    # Update access_token after refresh
+                    if self.client.access_token:
+                        self.client.session.headers["Authorization"] = f"Bearer {self.client.access_token}"
+        elif self.client.oauth2_auth and self.client.token:
+            # Fallback: use oauth2_session if available (for backward compatibility)
+            # Check if token needs refresh
+            if self.client.is_token_expired():
+                self.client.refresh_token()
+        {% endif -%}
+        {% endfor -%}
+        {% endfor -%}
+        {% endif -%}
+{%- endmacro %}
+
+{# Macro to get authentication type flags #}
+{% macro get_auth_flags(operation) -%}
+{% set ns = namespace(has_bearer_token = false, has_oauth2_token = false) %}
+{% if operation.security %}
+{% for security_requirement in operation.security %}
+{% for scheme_name in security_requirement %}
+{% if scheme_name == "BearerToken" %}
+{% set ns.has_bearer_token = true %}
+{% endif %}
+{% if scheme_name == "OAuth2UserToken" %}
+{% set ns.has_oauth2_token = true %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{{ ns }}
+{%- endmacro %}
+
+{# Macro for building query parameters #}
+{% macro build_query_params(operation) -%}
+params = {}
+        {% for param in operation.parameters -%}
+        {% if param.location == "query" -%}
+        if {{ param.variable_name }} is not None:
+            {% if param.param_type == "array" -%}
+            params["{{ param.original_name }}"] = ",".join(str(item) for item in {{ param.variable_name }})
+            {% else -%}
+            params["{{ param.original_name }}"] = {{ param.variable_name }}
+            {% endif %}
+        {% endif -%}
+        {% endfor -%}
+{%- endmacro %}
+
+{# Macro for building URL with path parameters #}
+{% macro build_url(operation) -%}
+url = self.client.base_url + "{{ operation.path }}"
+        {% for param in operation.parameters -%}
+        {% if param.location == "path" -%}
+        url = url.replace("{{ '{' + param.original_name + '}' }}", str({{ param.variable_name }}))
+        {% endif -%}
+        {% endfor -%}
+{%- endmacro %}
+
+{# Macro for building headers #}
+{% macro build_headers(operation) -%}
+headers = {% if operation.is_streaming %}{
+            "Accept": "application/json",
+        }{% else %}{}{% endif %}
+        {% for param in operation.parameters -%}
+        {% if param.location == "header" -%}
+        if {{ param.variable_name }} is not None:
+            headers["{{ param.original_name }}"] = {% if operation.is_streaming %}str({{ param.variable_name }}){% else %}{{ param.variable_name }}{% endif %}
+        {% endif -%}
+        {% endfor -%}
+        {% if not operation.is_streaming and operation.request_body and operation.request_body.content -%}
+        {% set content_type = "application/json" -%}
+        headers["Content-Type"] = "{{ content_type }}"
+        {% endif -%}
+{%- endmacro %}
+
+{# Macro for preparing request data #}
+{% macro prepare_request_data(operation) -%}
+        # Prepare request data
+        json_data = None
+        {% if operation.request_body -%}
+        if body is not None:
+            json_data = body.model_dump(exclude_none=True) if hasattr(body, 'model_dump') else body
+        {% endif -%}
+{%- endmacro %}
+
+{# Macro for streaming request logic #}
+{% macro streaming_request(operation) -%}
+        # Ensure params is defined (build_query_params should set it, but initialize if not)
+        try:
+            _ = params  # Check if params exists
+        except NameError:
+            params = {}  # Initialize if not defined
+        
+        # Use robust streaming with automatic retry and exponential backoff
+        yield from stream_with_retry(
+            session=self.client.session,
+            method="{{ operation.method | lower }}",
+            url=url,
+            config=stream_config,
+            params=params,
+            headers=headers,
+            {% if operation.request_body %}json_data=json_data,{% endif %}
+            {% if operation.responses and "200" in operation.responses %}
+            response_model={{ operation.class_name }}Response,
+            {% else %}
+            response_model=None,
+            {% endif %}
+        )
+{%- endmacro %}
+
+{# Macro for regular request logic #}
+{% macro regular_request(operation) -%}
+{% set ns = namespace(has_bearer_token = false, has_oauth2_token = false) %}
+{% if operation.security %}
+{% for security_requirement in operation.security %}
+{% for scheme_name in security_requirement %}
+{% if scheme_name == "BearerToken" %}
+{% set ns.has_bearer_token = true %}
+{% endif %}
+{% if scheme_name == "OAuth2UserToken" %}
+{% set ns.has_oauth2_token = true %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+        # Make the request
+        {% if operation.security %}
+        {% if ns.has_bearer_token %}
+        response = self.client.session.{{ operation.method }}(
+            url,
+            params=params,
+            headers=headers,
+            {% if operation.request_body %}
+            json=json_data,
+            {% endif %}
+        )
+        {% elif ns.has_oauth2_token %}
+        # OAuth2UserToken: Use access_token as bearer token (matches TypeScript behavior)
+        # The setup_authentication macro already sets the Authorization header
+        # Use regular session since we're using bearer token authentication
+        response = self.client.session.{{ operation.method }}(
+            url,
+            params=params,
+            headers=headers,
+            {% if operation.request_body %}
+            json=json_data,
+            {% endif %}
+        )
+        {% else %}
+        response = self.client.session.{{ operation.method }}(
+            url,
+            params=params,
+            headers=headers,
+            {% if operation.request_body %}
+            json=json_data,
+            {% endif %}
+        )
+        {% endif %}
+        {% else %}
+        # This should only happen for the /2/openapi.json route
+        response = self.client.session.{{ operation.method }}(
+            url,
+            params=params,
+            headers=headers,
+            {% if operation.request_body %}
+            json=json_data,
+            {% endif %}
+        )
+        {% endif %}
+
+        # Check for errors
+        response.raise_for_status()
+
+        # Parse the response data
+        response_data = response.json()
+
+        # Convert to Pydantic model if applicable
+        {% if operation.responses and "200" in operation.responses or operation.responses and "201" in operation.responses %}
+        return {{ operation.class_name }}Response.model_validate(response_data)
+        {% else %}
+        return response_data
+        {% endif %}
+{%- endmacro %}
+
+{# Macro for paginated request logic #}
+{% macro paginated_request(operation) -%}
+{% set ns = namespace(has_bearer_token = false, has_oauth2_token = false) %}
+{% if operation.security %}
+{% for security_requirement in operation.security %}
+{% for scheme_name in security_requirement %}
+{% if scheme_name == "BearerToken" %}
+{% set ns.has_bearer_token = true %}
+{% endif %}
+{% if scheme_name == "OAuth2UserToken" %}
+{% set ns.has_oauth2_token = true %}
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+        # Determine pagination parameter name
+        {% if operation.parameters | selectattr('original_name', 'equalto', 'pagination_token') | list | length > 0 %}
+        pagination_param_name = "pagination_token"
+        {% elif operation.parameters | selectattr('original_name', 'equalto', 'next_token') | list | length > 0 %}
+        pagination_param_name = "next_token"
+        {% else %}
+        pagination_param_name = "pagination_token"  # Default fallback
+        {% endif %}
+        
+        # Start with provided pagination_token, or None for first page
+        # Check if pagination_token parameter exists in the method signature
+        {% if operation.parameters | selectattr('original_name', 'equalto', 'pagination_token') | list | length > 0 %}
+        {% set pagination_param = operation.parameters | selectattr('original_name', 'equalto', 'pagination_token') | first %}
+        current_pagination_token = {{ pagination_param.variable_name }}
+        {% elif operation.parameters | selectattr('original_name', 'equalto', 'next_token') | list | length > 0 %}
+        {% set pagination_param = operation.parameters | selectattr('original_name', 'equalto', 'next_token') | first %}
+        current_pagination_token = {{ pagination_param.variable_name }}
+        {% else %}
+        current_pagination_token = None
+        {% endif %}
+        
+        while True:
+            # Build query parameters for this page
+            page_params = {}
+            {% for param in operation.parameters -%}
+            {% if param.location == "query" -%}
+            {% if param.original_name != "pagination_token" and param.original_name != "next_token" -%}
+            if {{ param.variable_name }} is not None:
+                {% if param.param_type == "array" -%}
+                page_params["{{ param.original_name }}"] = ",".join(str(item) for item in {{ param.variable_name }})
+                {% else -%}
+                page_params["{{ param.original_name }}"] = {{ param.variable_name }}
+                {% endif %}
+            {% endif -%}
+            {% endif -%}
+            {% endfor -%}
+            
+            # Add pagination token for this page
+            if current_pagination_token:
+                page_params[pagination_param_name] = current_pagination_token
+            
+            # Make the request
+            {% if operation.security %}
+            {% if ns.has_bearer_token %}
+            response = self.client.session.{{ operation.method }}(
+                url,
+                params=page_params,
+                headers=headers,
+                {% if operation.request_body %}
+                json=json_data,
+                {% endif %}
+            )
+            {% elif ns.has_oauth2_token %}
+            # OAuth2UserToken: Use access_token as bearer token (matches TypeScript behavior)
+            response = self.client.session.{{ operation.method }}(
+                url,
+                params=page_params,
+                headers=headers,
+                {% if operation.request_body %}
+                json=json_data,
+                {% endif %}
+            )
+            {% else %}
+            response = self.client.session.{{ operation.method }}(
+                url,
+                params=page_params,
+                headers=headers,
+                {% if operation.request_body %}
+                json=json_data,
+                {% endif %}
+            )
+            {% endif %}
+            {% else %}
+            response = self.client.session.{{ operation.method }}(
+                url,
+                params=page_params,
+                headers=headers,
+                {% if operation.request_body %}
+                json=json_data,
+                {% endif %}
+            )
+            {% endif %}
+
+            # Check for errors
+            response.raise_for_status()
+
+            # Parse the response data
+            response_data = response.json()
+
+            # Convert to Pydantic model if applicable
+            {% if operation.responses and "200" in operation.responses or operation.responses and "201" in operation.responses %}
+            page_response = {{ operation.class_name }}Response.model_validate(response_data)
+            {% else %}
+            page_response = response_data
+            {% endif %}
+            
+            # Yield this page
+            yield page_response
+            
+            # Extract next_token from response
+            next_token = None
+            try:
+                # Try response.meta.next_token (most common pattern)
+                if hasattr(page_response, 'meta') and page_response.meta is not None:
+                    meta = page_response.meta
+                    # If meta is a Pydantic model, try to dump it
+                    if hasattr(meta, 'model_dump'):
+                        try:
+                            meta_dict = meta.model_dump()
+                            next_token = meta_dict.get('next_token')
+                        except (AttributeError, TypeError):
+                            pass
+                    # Otherwise try attribute access
+                    if not next_token and hasattr(meta, 'next_token'):
+                        next_token = getattr(meta, 'next_token', None)
+                    # If meta is a dict, access it directly
+                    if not next_token and isinstance(meta, dict):
+                        next_token = meta.get('next_token')
+            except (AttributeError, TypeError):
+                pass
+            
+            # Try dict access if we have a dict
+            if not next_token and isinstance(response_data, dict):
+                try:
+                    meta = response_data.get('meta')
+                    if meta and isinstance(meta, dict):
+                        next_token = meta.get('next_token')
+                except (AttributeError, TypeError, KeyError):
+                    pass
+            
+            # If no next_token, we're done
+            if not next_token:
+                break
+            
+            # Update token for next iteration
+            current_pagination_token = next_token
+            
+            # Optional: Add rate limit backoff here if needed
+            # time.sleep(0.1)  # Small delay to avoid rate limits
+{%- endmacro %}
