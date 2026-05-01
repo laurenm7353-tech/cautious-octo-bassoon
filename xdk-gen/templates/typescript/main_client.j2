@@ -1,0 +1,622 @@
+/**
+ * Main client for the X API.
+ *
+ * This module provides the main client class for interacting with the X API.
+ */
+
+import { httpClient } from "./http-client.js";
+import { 
+  Paginator, 
+  PostPaginator, 
+  UserPaginator, 
+  EventPaginator
+} from "./paginator.js";
+
+{% for tag in tags %}
+{% if tag.class_name != 'Stream' %}
+import { {{ tag.class_name }}Client } from "./{{ tag.import_name }}/index.js";
+{% else %}
+import { StreamClient } from "./stream/client.js";
+{% endif %}
+{% endfor %}
+
+/**
+ * Configuration options for the X API client
+ */
+export interface ClientConfig {
+  /** Base URL for API requests */
+  baseUrl?: string;
+  /** Bearer token for authentication */
+  bearerToken?: string;
+  /** OAuth2 access token */
+  accessToken?: string;
+  /** OAuth1 instance for authentication */
+  oauth1?: any;
+  /** Custom headers to include in requests */
+  headers?: Record<string, string>;
+  /** Request timeout in milliseconds */
+  timeout?: number;
+  /** Whether to automatically retry failed requests */
+  retry?: boolean;
+  /** Maximum number of retry attempts */
+  maxRetries?: number;
+}
+
+/**
+ * API Error class for handling X API errors
+ */
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly statusText: string;
+  public readonly headers: Headers;
+  public readonly data?: any;
+
+  constructor(message: string, status: number, statusText: string, headers: Headers, data?: any) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.statusText = statusText;
+    this.headers = headers;
+    this.data = data;
+  }
+}
+
+/**
+ * Request options for API calls
+ */
+export interface RequestOptions {
+  /** Request timeout in milliseconds */
+  timeout?: number;
+  /** Additional headers */
+  headers?: Record<string, string>;
+  /** Request signal for cancellation */
+  signal?: AbortSignal;
+  /** Request body */
+  body?: string;
+  /** Return raw HTTP wrapper instead of parsed body */
+  raw?: boolean;
+  /** Security requirements for the endpoint (from OpenAPI spec) - used for smart auth selection */
+  security?: Array<Record<string, string[]>>;
+}
+
+/**
+ * Response wrapper with metadata
+ */
+export interface ApiResponse<T = any> {
+  /** Response body */
+  body: T;
+  /** Response headers */
+  headers: Headers;
+  /** HTTP status code */
+  status: number;
+  /** HTTP status text */
+  statusText: string;
+  /** Response URL */
+  url: string;
+}
+
+/**
+ * Pagination metadata
+ */
+export interface PaginationMeta {
+  /** Next page token */
+  nextToken?: string;
+  /** Previous page token */
+  previousToken?: string;
+  /** Total count */
+  totalCount?: number;
+  /** Result count */
+  resultCount?: number;
+}
+
+/**
+ * Convert a snake_case string to camelCase
+ * @param str The snake_case string to convert
+ * @returns The camelCase string
+ */
+function snakeToCamel(str: string): string {
+  return str.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
+}
+
+/**
+ * Convert a camelCase string to snake_case
+ * @param str The camelCase string to convert
+ * @returns The snake_case string
+ */
+export function camelToSnake(str: string): string {
+  return str.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
+}
+
+/**
+ * Convert an array of field names from camelCase to snake_case
+ * Handles both camelCase and already snake_case values
+ * @param fields Array of field names
+ * @returns Array with snake_case field names
+ */
+export function normalizeFields(fields: string[]): string[] {
+  return fields.map(field => {
+    // If already snake_case (contains underscore), keep as-is
+    if (field.includes('_')) {
+      return field;
+    }
+    // Convert camelCase to snake_case
+    return camelToSnake(field);
+  });
+}
+
+/**
+ * Recursively transform all keys in an object from snake_case to camelCase
+ * @param obj The object to transform
+ * @returns A new object with camelCase keys
+ */
+function transformKeys<T>(obj: unknown): T {
+  if (obj === null || obj === undefined) {
+    return obj as T;
+  }
+
+  if (Array.isArray(obj)) {
+    return obj.map(item => transformKeys(item)) as T;
+  }
+
+  if (typeof obj === 'object') {
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+      const camelKey = snakeToCamel(key);
+      result[camelKey] = transformKeys(value);
+    }
+    return result as T;
+  }
+
+  return obj as T;
+}
+
+/**
+ * Recursively transform all keys in an object from camelCase to snake_case
+ * Used for request bodies to convert TypeScript conventions to API format
+ * @param obj The object to transform
+ * @returns A new object with snake_case keys
+ */
+export function transformKeysToSnake<T>(obj: unknown): T {
+  if (obj === null || obj === undefined) {
+    return obj as T;
+  }
+
+  if (Array.isArray(obj)) {
+    return obj.map(item => transformKeysToSnake(item)) as T;
+  }
+
+  if (typeof obj === 'object') {
+    const result: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj as Record<string, unknown>)) {
+      const snakeKey = camelToSnake(key);
+      result[snakeKey] = transformKeysToSnake(value);
+    }
+    return result as T;
+  }
+
+  return obj as T;
+}
+
+/**
+ * Main client class for the X API
+ * 
+ * This is the primary entry point for interacting with the X API. It provides
+ * access to all API endpoints through specialized client modules and handles
+ * authentication, request configuration, and error handling.
+ * 
+ * @example
+ * ```typescript
+ * import { Client } from 'x-api-sdk';
+ * 
+ * const client = new Client({
+ *   bearerToken: 'your-bearer-token'
+ * });
+ * 
+ * // Get user information
+ * const user = await client.users.getUser('783214');
+ * 
+ * // Get followers with pagination
+ * const followers = await client.users.getFollowers('783214', {
+ *   maxResults: 10,
+ *   userFields: ['id', 'name', 'username']
+ * });
+ * 
+ * // Iterate through followers
+ * for await (const follower of followers) {
+ *   console.log(follower.username);
+ * }
+ * ```
+ * 
+ * @category Client
+ */
+export class Client {
+  /** Base URL for API requests */
+  readonly baseUrl: string;
+  /** Bearer token for authentication */
+  readonly bearerToken?: string;
+  /** OAuth2 access token */
+  readonly accessToken?: string;
+  /** OAuth1 instance for authentication */
+  readonly oauth1?: any;
+  /** Headers for requests */
+  readonly headers: Headers;
+  /** Request timeout in milliseconds */
+  readonly timeout: number;
+  /** Whether to automatically retry failed requests */
+  readonly retry: boolean;
+  /** Maximum number of retry attempts */
+  readonly maxRetries: number;
+
+  /** HTTP client for making requests */
+  readonly httpClient = httpClient;
+
+{% for tag in tags %}
+  /** {{ tag.display_name }} client */
+  readonly {{ tag.property_name }}: {{ tag.class_name }}Client;
+{% endfor %}
+
+  /**
+   * Creates a new X API client instance
+   * 
+   * @param config - Configuration options for the client
+   * 
+   * @example
+   * ```typescript
+   * // Bearer token authentication
+   * const client = new Client({
+   *   bearerToken: 'your-bearer-token'
+   * });
+   * 
+   * // OAuth2 authentication
+   * const client = new Client({
+   *   accessToken: 'your-access-token'
+   * });
+   * 
+   * // OAuth1 authentication
+   * const client = new Client({
+   *   oauth1: oauth1Instance
+   * });
+   * ```
+   */
+  constructor(config: ClientConfig | any) {
+    // Handle OAuth1 instance passed directly
+    if (config && typeof config === 'object' && config.accessToken && config.accessToken.accessToken && config.accessToken.accessTokenSecret) {
+      // This is an OAuth1 instance
+      this.oauth1 = config;
+      this.baseUrl = "https://api.x.com";
+    } else {
+      // This is a regular config object
+      const clientConfig = config as ClientConfig;
+      this.baseUrl = clientConfig.baseUrl || "https://api.x.com";
+      this.bearerToken = clientConfig.bearerToken;
+      this.accessToken = clientConfig.accessToken;
+      this.oauth1 = clientConfig.oauth1;
+    }
+    
+    this.timeout = (config as ClientConfig).timeout || 30000;
+    this.retry = (config as ClientConfig).retry ?? true;
+    this.maxRetries = (config as ClientConfig).maxRetries || 3;
+    
+    // Initialize headers
+    const defaultHeaders: Record<string, string> = {
+      'User-Agent': 'xdk-typescript/{{ version }}',
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      ...((config as ClientConfig).headers || {}),
+    };
+    
+    this.headers = httpClient.createHeaders(defaultHeaders);
+
+{% for tag in tags %}
+    this.{{ tag.property_name }} = new {{ tag.class_name }}Client(this);
+{% endfor %}
+  }
+
+  /**
+   * Make an authenticated request to the X API
+   * 
+   * This method handles authentication, request formatting, and error handling
+   * for all API requests. It automatically adds the appropriate authentication
+   * headers based on the client configuration.
+   * 
+   * @param method - HTTP method (GET, POST, PUT, DELETE, etc.)
+   * @param path - API endpoint path (e.g., '/2/users/by/username/username')
+   * @param options - Request options including timeout, headers, and body
+   * @returns Promise that resolves to the parsed response data
+   * 
+   * @example
+   * ```typescript
+   * // GET request
+   * const user = await client.request('GET', '/2/users/by/username/username', {
+   *   timeout: 5000
+   * });
+   * 
+   * // POST request with body
+   * const result = await client.request('POST', '/2/tweets', {
+   *   body: JSON.stringify({ text: 'Hello World!' })
+   * });
+   * ```
+   * 
+   * @throws {ApiError} When the API returns an error response
+   */
+  async request<T = any>(
+    method: string,
+    path: string,
+    options: RequestOptions = {}
+  ): Promise<T> {
+    const url = `${this.baseUrl}${path}`;
+    const headers = new Headers(this.headers);
+    
+    // Select the best authentication method based on endpoint requirements
+    const selectedAuth = this.selectAuthMethod(method, options.security);
+    
+    // Add authentication headers based on selected method
+    if (selectedAuth === 'bearer_token' && this.bearerToken) {
+      headers.set('Authorization', `Bearer ${this.bearerToken}`);
+    } else if (selectedAuth === 'oauth2_user_context' && this.accessToken) {
+      headers.set('Authorization', `Bearer ${this.accessToken}`);
+    } else if (selectedAuth === 'oauth1' && this.oauth1 && this.oauth1.accessToken) {
+      // OAuth1 authentication - build proper OAuth1 header
+      try {
+        const oauthHeader = await this.oauth1.buildRequestHeader(method, url, options.body || '');
+        headers.set('Authorization', oauthHeader);
+        
+        // Keep Content-Type header for JSON requests - X API requires it
+        // Only remove Content-Type for form-encoded OAuth1 requests
+        // JSON bodies are not included in OAuth1 signature (per OAuth1 spec)
+      } catch (error) {
+        throw new Error(`Failed to build OAuth1 header: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      }
+    } else if (!selectedAuth) {
+      // No suitable auth method found - validate authentication
+      const requiredSchemes = options.security 
+        ? options.security.flatMap(req => Object.keys(req))
+        : [];
+      if (requiredSchemes.length > 0) {
+        this.validateAuthentication(requiredSchemes, path);
+      }
+    }
+    
+    // Add custom headers
+    if (options.headers) {
+      Object.entries(options.headers).forEach(([key, value]) => {
+        headers.set(key, value);
+      });
+    }
+
+    try {
+      const response = await this.httpClient.request(url, {
+        method,
+        headers,
+        signal: options.signal,
+        body: options.body,
+        timeout: options.timeout !== undefined ? options.timeout : this.timeout,
+      });
+
+      if (!response.ok) {
+        let errorData: any;
+        try {
+          errorData = await response.json();
+        } catch {
+          errorData = await response.text();
+        }
+        
+        throw new ApiError(
+          errorData && errorData.message ? errorData.message : `HTTP ${response.status}: ${response.statusText}`,
+          response.status,
+          response.statusText,
+          response.headers,
+          errorData
+        );
+      }
+
+      // For streaming requests, return the raw Response object
+      if (options.raw) {
+        return response as any; // Return the actual Response object for streaming
+      }
+
+      let data: T;
+      const contentType = response.headers.get('content-type');
+      if (contentType && contentType.includes('application/json')) {
+        const rawData = await response.json();
+        // Transform snake_case keys to camelCase to match TypeScript conventions
+        data = transformKeys<T>(rawData);
+      } else {
+        data = await response.text() as T;
+      }
+
+      // Return parsed body for non-streaming requests
+      return data;
+    } catch (error) {
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      throw new ApiError(
+        error instanceof Error ? error.message : 'Request failed',
+        0,
+        'NETWORK_ERROR',
+        new Headers(),
+        error
+      );
+    }
+  }
+
+  /**
+   * Check if the OAuth2 token is expired
+   */
+  isTokenExpired(): boolean {
+    // TODO: Implement token expiration check
+    return false;
+  }
+
+  /**
+   * Refresh the OAuth2 token
+   */
+  async refreshToken(): Promise<void> {
+    // TODO: Implement token refresh
+  }
+
+  /**
+   * Get the current authentication status
+   */
+  isAuthenticated(): boolean {
+    return !!(this.bearerToken || this.accessToken || (this.oauth1 && this.oauth1.accessToken));
+  }
+
+  /**
+   * Map OpenAPI security scheme names to internal authentication types
+   * @param securitySchemeName The security scheme name from OpenAPI
+   * @returns Array of internal authentication types
+   */
+  public mapSecuritySchemeToAuthTypes(securitySchemeName: string): string[] {
+    // Mappings for X/Twitter API security schemes
+    const schemeMapping: Record<string, string[]> = {
+      'BearerToken': ['bearer_token'],           // App-only OAuth2.0
+      'OAuth2UserToken': ['oauth2_user_context'], // OAuth2.0 User Context
+      'UserToken': ['oauth1'],                   // OAuth1.0a User Context
+      // Fallback mappings for common variations
+      'OAuth2': ['bearer_token', 'oauth2_user_context'],
+      'OAuth1': ['oauth1'],
+      'Bearer': ['bearer_token'],
+      'OAuth2User': ['oauth2_user_context'],
+      'OAuth1User': ['oauth1'],
+    };
+
+    return schemeMapping[securitySchemeName] || [securitySchemeName.toLowerCase()];
+  }
+
+  /**
+   * Select the best authentication method based on endpoint requirements and available credentials
+   * 
+   * Priority strategy:
+   * 1. If endpoint only accepts one method, use that (if available)
+   * 2. If endpoint accepts multiple methods:
+   *    - For write operations (POST/PUT/DELETE): Prefer OAuth1 > OAuth2 User Token > Bearer Token
+   *    - For read operations (GET): Prefer Bearer Token > OAuth2 User Token > OAuth1
+   *    - This allows Bearer Token for read-only operations while using user context for writes
+   * 
+   * @param method HTTP method (GET, POST, etc.)
+   * @param securityRequirements Security requirements from OpenAPI spec (array of security requirement objects)
+   * @returns Selected auth method: 'bearer_token', 'oauth2_user_context', 'oauth1', or null if none available
+   */
+  private selectAuthMethod(method: string, securityRequirements?: Array<Record<string, string[]>>): 'bearer_token' | 'oauth2_user_context' | 'oauth1' | null {
+    // If no security requirements, use default priority
+    if (!securityRequirements || securityRequirements.length === 0) {
+      if (this.bearerToken) return 'bearer_token';
+      if (this.accessToken) return 'oauth2_user_context';
+      if (this.oauth1 && this.oauth1.accessToken) return 'oauth1';
+      return null;
+    }
+
+    // Extract all acceptable security schemes from requirements
+    // Security requirements are OR'd together (any one can be used)
+    const acceptableSchemes = new Set<string>();
+    for (const requirement of securityRequirements) {
+      for (const schemeName of Object.keys(requirement)) {
+        acceptableSchemes.add(schemeName);
+      }
+    }
+
+    // Check what auth methods we have available
+    const availableAuth: Record<string, boolean> = {
+      'BearerToken': !!this.bearerToken,
+      'OAuth2UserToken': !!this.accessToken,
+      'UserToken': !!(this.oauth1 && this.oauth1.accessToken),
+    };
+
+    // If only one scheme is acceptable, use it if available
+    if (acceptableSchemes.size === 1) {
+      const scheme = Array.from(acceptableSchemes)[0];
+      if (availableAuth[scheme]) {
+        return this.mapSecuritySchemeToAuthTypes(scheme)[0] as 'bearer_token' | 'oauth2_user_context' | 'oauth1';
+      }
+      return null;
+    }
+
+    // Multiple schemes acceptable - use priority based on operation type
+    const isWriteOperation = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(method.toUpperCase());
+    
+    // Priority order for write operations: OAuth1 > OAuth2 User Token > Bearer Token
+    // (User context is required for most write operations)
+    if (isWriteOperation) {
+      if (acceptableSchemes.has('UserToken') && availableAuth['UserToken']) {
+        return 'oauth1';
+      }
+      if (acceptableSchemes.has('OAuth2UserToken') && availableAuth['OAuth2UserToken']) {
+        return 'oauth2_user_context';
+      }
+      if (acceptableSchemes.has('BearerToken') && availableAuth['BearerToken']) {
+        return 'bearer_token';
+      }
+    } else {
+      // Priority order for read operations: Bearer Token > OAuth2 User Token > OAuth1
+      // (Bearer Token is simpler for read-only operations)
+      if (acceptableSchemes.has('BearerToken') && availableAuth['BearerToken']) {
+        return 'bearer_token';
+      }
+      if (acceptableSchemes.has('OAuth2UserToken') && availableAuth['OAuth2UserToken']) {
+        return 'oauth2_user_context';
+      }
+      if (acceptableSchemes.has('UserToken') && availableAuth['UserToken']) {
+        return 'oauth1';
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Validate that the required authentication method is available
+   * @param requiredAuthTypes Array of required authentication types (OpenAPI security scheme names)
+   * @param operationName Name of the operation for error messages
+   */
+  public validateAuthentication(requiredAuthTypes: string[], operationName: string): void {
+    if (requiredAuthTypes.length === 0) {
+      return; // No authentication required
+    }
+
+    const availableAuthTypes: string[] = [];
+    
+    if (this.bearerToken) {
+      availableAuthTypes.push('bearer_token');
+    }
+    if (this.accessToken) {
+      availableAuthTypes.push('oauth2_user_context');
+    }
+    if (this.oauth1 && this.oauth1.accessToken) {
+      availableAuthTypes.push('oauth1');
+    }
+
+    // Map OpenAPI security schemes to internal auth types
+    const mappedRequiredTypes = requiredAuthTypes.flatMap(scheme => 
+      this.mapSecuritySchemeToAuthTypes(scheme)
+    );
+
+    // Check if any of the required auth types are available
+    const hasRequiredAuth = mappedRequiredTypes.some(required => 
+      availableAuthTypes.includes(required)
+    );
+
+    if (!hasRequiredAuth) {
+      const availableStr = availableAuthTypes.length > 0 ? availableAuthTypes.join(', ') : 'none';
+      const requiredStr = requiredAuthTypes.join(', ');
+      throw new Error(
+        `Authentication required for ${operationName}. ` +
+        `Required: ${requiredStr}. ` +
+        `Available: ${availableStr}. ` +
+        `Please configure the appropriate authentication method.`
+      );
+    }
+  }
+
+  /**
+   * Get available authentication types
+   */
+  getAvailableAuthTypes(): string[] {
+    const authTypes: string[] = [];
+    if (this.bearerToken) authTypes.push('bearer_token');
+    if (this.accessToken) authTypes.push('oauth2_user_context');
+    if (this.oauth1 && this.oauth1.accessToken) authTypes.push('oauth1');
+    return authTypes;
+  }
+} 
